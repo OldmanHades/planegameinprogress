@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls \"C:\\Apps\\GODOT\" 2>&1 || echo \"no godot dir\")",
+      "Bash(if exist \"C:\\Apps\\GODOT\" (dir /b \"C:\\Apps\\GODOT\") else (echo NO_GODOT))",
+      "Bash(for /r \"C:\\Apps\\GODOT\" %f in (*console.exe) do @echo %f)",
+      "Bash(\"C:\\Apps\\GODOT\\Godot_v4.6.3-stable_mono_win64\\Godot_v4.6.3-stable_mono_win64\\Godot_v4.6.3-stable_mono_win64_console.exe\"…)",
+      "Bash(\"C:\\Apps\\GODOT\\Godot_v4.6.3-stable_mono_win64\\Godot_v4.6.3-stable_mono_win64\\Godot_v4.6.3-stable_mono_win64_console.exe\"…)"
+    ]
+  }
+}

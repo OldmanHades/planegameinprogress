@@ -7,6 +7,15 @@ const PLAYER_SHOT_LIFE = 2.0
 const ENEMY_SHOT_LIFE = 4.2
 const MAX_SPARKS = 120
 
+# --- Flight feel tuning (arcade, easy to control) ---
+const MOUSE_PITCH_SENS = 0.0065
+const MOUSE_TURN_SENS = 0.0075
+const INVERT_PITCH = false
+const INPUT_RESPONSE = 7.0      # how fast steering eases toward target (higher = snappier)
+const AUTO_LEVEL_STRENGTH = 3.4 # how strongly wings auto-return to level
+const BANK_AMOUNT = 0.62        # how much the plane banks into a turn
+const STEER_DEADZONE = 0.04
+
 var rng = RandomNumberGenerator.new()
 
 var plane_defs = [
@@ -85,9 +94,13 @@ var damage_flash = null
 var arena_root = null
 var dynamic_root = null
 var obstacles = []
+var decor_spin = []
 
 var velocity = Vector3.ZERO
 var throttle = 0.55
+var pitch_rate = 0.0
+var turn_rate = 0.0
+var roll_rate = 0.0
 var hp = 100.0
 var shield = 40.0
 var boost_heat = 0.0
@@ -158,6 +171,8 @@ func _process(delta):
 	if center_notice_time > 0.0:
 		center_notice_time -= delta
 
+	_update_decor(delta)
+
 	if state == "hangar":
 		_update_hangar(delta)
 	elif state == "playing":
@@ -179,14 +194,40 @@ func _process(delta):
 func _setup_world():
 	var world_env = WorldEnvironment.new()
 	var env = Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.006, 0.008, 0.025)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+
+	# Layered gradient sky for depth instead of a flat fill color.
+	var sky_mat = ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.012, 0.02, 0.06)
+	sky_mat.sky_horizon_color = Color(0.06, 0.12, 0.26)
+	sky_mat.sky_curve = 0.12
+	sky_mat.ground_bottom_color = Color(0.01, 0.012, 0.03)
+	sky_mat.ground_horizon_color = Color(0.05, 0.09, 0.20)
+	sky_mat.ground_curve = 0.06
+	sky_mat.sun_angle_max = 24.0
+	sky_mat.sun_curve = 0.08
+	var sky = Sky.new()
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_color = Color(0.32, 0.36, 0.48)
-	env.ambient_light_energy = 0.8
+	env.ambient_light_energy = 0.7
+	env.ambient_light_sky_contribution = 0.6
+
 	env.glow_enabled = true
 	env.glow_intensity = 0.55
 	env.glow_strength = 0.85
+	env.glow_bloom = 0.15
+
+	# Distance fog gives the huge arena a real sense of scale.
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.10, 0.18, 0.34)
+	env.fog_light_energy = 0.8
+	env.fog_density = 0.0042
+	env.fog_sky_affect = 0.0
+	env.fog_aerial_perspective = 0.35
+
 	world_env.environment = env
 	add_child(world_env)
 
@@ -196,6 +237,13 @@ func _setup_world():
 	sun.light_color = Color(0.78, 0.88, 1.0)
 	sun.light_energy = 2.1
 	add_child(sun)
+
+	var rim = DirectionalLight3D.new()
+	rim.name = "Magenta Rim"
+	rim.rotation_degrees = Vector3(28.0, -132.0, 0.0)
+	rim.light_color = Color(1.0, 0.32, 0.74)
+	rim.light_energy = 0.6
+	add_child(rim)
 
 	var fill = OmniLight3D.new()
 	fill.name = "Hangar Fill"
@@ -212,6 +260,7 @@ func _setup_world():
 	camera = Camera3D.new()
 	camera.name = "Chase Camera"
 	camera.fov = 74.0
+	camera.far = 2000.0
 	add_child(camera)
 	camera.current = true
 
@@ -220,6 +269,9 @@ func _create_arena():
 	arena_root = Node3D.new()
 	arena_root.name = "Arena"
 	add_child(arena_root)
+
+	_create_starfield()
+	_create_ground_grid()
 
 	var line_mat = _make_material(Color(0.05, 0.45, 0.85, 0.32), Color(0.10, 0.80, 1.0), 1.8, 0.32)
 	var mesh = ImmediateMesh.new()
@@ -239,18 +291,140 @@ func _create_arena():
 	lines.mesh = mesh
 	arena_root.add_child(lines)
 
+	_create_obstacles()
+	_create_backdrop()
+
+
+func _create_starfield():
+	# A large point-cloud dome so the player always has a sense of the sky.
+	var star_mat = StandardMaterial3D.new()
+	star_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_mat.vertex_color_use_as_albedo = true
+	star_mat.use_point_size = true
+	star_mat.point_size = 2.4
+	star_mat.emission_enabled = true
+	star_mat.emission = Color(1.0, 1.0, 1.0)
+	star_mat.emission_energy_multiplier = 1.6
+
+	var mesh = ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_POINTS, star_mat)
+	for i in range(900):
+		var dir = _random_unit_vector()
+		var dist = rng.randf_range(620.0, 900.0)
+		var tint = rng.randf()
+		var col = Color(0.7, 0.8, 1.0)
+		if tint > 0.86:
+			col = Color(1.0, 0.7, 0.6)
+		elif tint > 0.66:
+			col = Color(1.0, 0.95, 0.78)
+		var b = rng.randf_range(0.4, 1.0)
+		mesh.surface_set_color(Color(col.r * b, col.g * b, col.b * b))
+		mesh.surface_add_vertex(dir * dist)
+	mesh.surface_end()
+
+	var stars = MeshInstance3D.new()
+	stars.name = "Starfield"
+	stars.mesh = mesh
+	arena_root.add_child(stars)
+
+
+func _create_ground_grid():
+	# A glowing reference grid far below the arena. Having a stable "floor"
+	# direction makes the plane dramatically easier to orient and fly.
+	var grid_mat = _make_material(Color(0.04, 0.18, 0.32, 0.5), Color(0.08, 0.55, 0.95), 1.4, 0.5)
+	var mesh = ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES, grid_mat)
+	var span = 520.0
+	var step = 26.0
+	var line = -span
+	while line <= span + 0.1:
+		mesh.surface_add_vertex(Vector3(line, 0.0, -span))
+		mesh.surface_add_vertex(Vector3(line, 0.0, span))
+		mesh.surface_add_vertex(Vector3(-span, 0.0, line))
+		mesh.surface_add_vertex(Vector3(span, 0.0, line))
+		line += step
+	mesh.surface_end()
+
+	var grid = MeshInstance3D.new()
+	grid.name = "Ground Grid"
+	grid.mesh = mesh
+	grid.position = Vector3(0.0, -ARENA_RADIUS - 6.0, 0.0)
+	arena_root.add_child(grid)
+
+	# Soft glowing slab beneath the grid for a horizon plate.
+	var plate = _add_box(arena_root, Vector3(span * 2.0, 1.0, span * 2.0), Vector3(0.0, -ARENA_RADIUS - 9.0, 0.0), Vector3.ZERO, _make_material(Color(0.02, 0.05, 0.10), Color(0.03, 0.18, 0.34), 0.5))
+	plate.name = "Horizon Plate"
+
+
+func _create_obstacles():
 	var core_mat = _make_material(Color(0.02, 0.07, 0.12, 0.40), Color(0.0, 0.35, 0.55), 0.6, 0.35)
-	for i in range(14):
+	for i in range(16):
 		var pos = _random_point_in_shell(50.0, 136.0)
-		var radius = rng.randf_range(4.0, 8.5)
+		var radius = rng.randf_range(4.0, 9.5)
 		var hazard = Node3D.new()
 		hazard.name = "Ion Pylon"
 		arena_root.add_child(hazard)
 		hazard.global_position = pos
-		_add_sphere(hazard, radius * 0.46, Vector3.ZERO, core_mat)
-		_add_box(hazard, Vector3(radius * 0.42, radius * 2.0, radius * 0.42), Vector3.ZERO, Vector3(rng.randf_range(-25, 25), rng.randf_range(0, 180), rng.randf_range(-25, 25)), core_mat)
-		_add_cylinder(hazard, radius * 0.18, radius * 2.7, Vector3.ZERO, Vector3(90.0, rng.randf_range(0, 180), 0.0), _make_material(Color(0.0, 0.85, 1.0), Color(0.2, 1.0, 1.0), 2.2))
+		var pylon_color = Color(0.0, 0.85, 1.0)
+		var roll = rng.randf()
+		if roll > 0.66:
+			pylon_color = Color(1.0, 0.35, 0.85)
+		elif roll > 0.33:
+			pylon_color = Color(0.55, 1.0, 0.6)
+		var beam_mat = _make_material(pylon_color, pylon_color, 2.2)
+
+		if roll > 0.5:
+			# Crystalline cluster.
+			_add_sphere(hazard, radius * 0.5, Vector3.ZERO, core_mat)
+			for s in range(4):
+				var ang = TAU * float(s) / 4.0
+				_add_box(hazard, Vector3(radius * 0.32, radius * 1.8, radius * 0.32), Vector3(cos(ang) * radius * 0.4, 0.0, sin(ang) * radius * 0.4), Vector3(rng.randf_range(-30, 30), rad_to_deg(ang), rng.randf_range(-30, 30)), core_mat)
+		else:
+			# Antenna spire.
+			_add_sphere(hazard, radius * 0.46, Vector3.ZERO, core_mat)
+			_add_box(hazard, Vector3(radius * 0.42, radius * 2.0, radius * 0.42), Vector3.ZERO, Vector3(rng.randf_range(-25, 25), rng.randf_range(0, 180), rng.randf_range(-25, 25)), core_mat)
+			_add_cylinder(hazard, radius * 0.18, radius * 2.7, Vector3.ZERO, Vector3(90.0, rng.randf_range(0, 180), 0.0), beam_mat)
+
+		# Slowly rotating beacon ring for life and depth.
+		var ring = Node3D.new()
+		ring.name = "Beacon Ring"
+		hazard.add_child(ring)
+		var ring_mesh = TorusMesh.new()
+		ring_mesh.inner_radius = radius * 1.1
+		ring_mesh.outer_radius = radius * 1.28
+		var ring_mi = MeshInstance3D.new()
+		ring_mi.mesh = ring_mesh
+		ring_mi.material_override = beam_mat
+		ring_mi.rotation_degrees = Vector3(rng.randf_range(-40, 40), 0.0, rng.randf_range(-40, 40))
+		ring.add_child(ring_mi)
+		decor_spin.append({"node": ring, "speed": rng.randf_range(0.3, 0.9)})
+
+		var glow = OmniLight3D.new()
+		glow.light_color = pylon_color
+		glow.light_energy = 2.4
+		glow.omni_range = radius * 4.0
+		hazard.add_child(glow)
+
 		obstacles.append({"node": hazard, "radius": radius})
+
+
+func _create_backdrop():
+	# Distant non-colliding megastructures outside the play space for scenery.
+	var shell_mat = _make_material(Color(0.03, 0.05, 0.10), Color(0.12, 0.30, 0.6), 0.7)
+	var trim_mat = _make_material(Color(0.0, 0.6, 1.0), Color(0.1, 0.8, 1.0), 2.0)
+	for i in range(10):
+		var dir = _random_unit_vector()
+		var pos = dir * rng.randf_range(280.0, 440.0)
+		var hub = Node3D.new()
+		hub.name = "Distant Station"
+		arena_root.add_child(hub)
+		hub.global_position = pos
+		hub.look_at_from_position(pos, Vector3.ZERO, Vector3.UP)
+		var s = rng.randf_range(18.0, 42.0)
+		_add_box(hub, Vector3(s, s * 0.4, s), Vector3.ZERO, Vector3(rng.randf_range(0, 360), rng.randf_range(0, 360), rng.randf_range(0, 360)), shell_mat)
+		_add_cylinder(hub, s * 0.12, s * 2.2, Vector3.ZERO, Vector3(90.0, 0.0, 0.0), trim_mat)
+		_add_sphere(hub, s * 0.3, Vector3.ZERO, trim_mat)
+		decor_spin.append({"node": hub, "speed": rng.randf_range(0.05, 0.18)})
 
 
 func _create_player():
@@ -380,6 +554,9 @@ func _start_run():
 	damage_flash_time = 0.0
 	player.global_position = Vector3(0.0, 0.0, 38.0)
 	player.rotation = Vector3.ZERO
+	pitch_rate = 0.0
+	turn_rate = 0.0
+	roll_rate = 0.0
 	velocity = -player.global_transform.basis.z * plane["speed"] * throttle
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	center_notice = "WAVE 1 INCOMING"
@@ -403,6 +580,12 @@ func _toggle_mouse_capture():
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _update_decor(delta):
+	for d in decor_spin:
+		if is_instance_valid(d["node"]):
+			d["node"].rotate_y(delta * d["speed"])
 
 
 func _update_hangar(delta):
@@ -438,11 +621,25 @@ func _update_player(delta):
 		throttle -= delta * 0.62
 	throttle = clamp(throttle, 0.22, 1.0)
 
-	var roll_input = 0.0
-	if Input.is_key_pressed(KEY_A):
-		roll_input -= 1.0
-	if Input.is_key_pressed(KEY_D):
-		roll_input += 1.0
+	# --- Gather steering intent ---
+	# turn_axis: +1 = turn right, pitch_axis: +1 = nose up, roll_axis: manual barrel roll
+	var turn_axis = 0.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		turn_axis -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		turn_axis += 1.0
+
+	var pitch_axis = 0.0
+	if Input.is_key_pressed(KEY_UP):
+		pitch_axis += 1.0
+	if Input.is_key_pressed(KEY_DOWN):
+		pitch_axis -= 1.0
+
+	var roll_axis = 0.0
+	if Input.is_key_pressed(KEY_Q):
+		roll_axis -= 1.0
+	if Input.is_key_pressed(KEY_E):
+		roll_axis += 1.0
 
 	var vertical_input = 0.0
 	if Input.is_key_pressed(KEY_R):
@@ -450,25 +647,38 @@ func _update_player(delta):
 	if Input.is_key_pressed(KEY_F):
 		vertical_input -= 1.0
 
-	var yaw_input = 0.0
-	if Input.is_key_pressed(KEY_Q) or Input.is_key_pressed(KEY_LEFT):
-		yaw_input -= 1.0
-	if Input.is_key_pressed(KEY_E) or Input.is_key_pressed(KEY_RIGHT):
-		yaw_input += 1.0
-
-	var pitch_input = 0.0
-	if Input.is_key_pressed(KEY_UP):
-		pitch_input += 1.0
-	if Input.is_key_pressed(KEY_DOWN):
-		pitch_input -= 1.0
-	pitch_input += clamp(-mouse_delta.y * 0.014, -1.25, 1.25)
-	yaw_input += clamp(mouse_delta.x * 0.010, -1.15, 1.15)
+	# Mouse aiming: horizontal turns, vertical pitches.
+	var pitch_sign = -1.0 if INVERT_PITCH else 1.0
+	pitch_axis += clamp(-mouse_delta.y * MOUSE_PITCH_SENS * pitch_sign, -1.5, 1.5)
+	turn_axis += clamp(mouse_delta.x * MOUSE_TURN_SENS, -1.5, 1.5)
 	mouse_delta = Vector2.ZERO
 
+	turn_axis = clamp(turn_axis, -1.5, 1.5)
+	pitch_axis = clamp(pitch_axis, -1.5, 1.5)
+	if abs(turn_axis) < STEER_DEADZONE:
+		turn_axis = 0.0
+	if abs(pitch_axis) < STEER_DEADZONE:
+		pitch_axis = 0.0
+
+	# Smooth the inputs so the plane glides instead of twitching.
+	pitch_rate = lerp(pitch_rate, pitch_axis, min(1.0, delta * INPUT_RESPONSE))
+	turn_rate = lerp(turn_rate, turn_axis, min(1.0, delta * INPUT_RESPONSE))
+	roll_rate = lerp(roll_rate, roll_axis, min(1.0, delta * INPUT_RESPONSE))
+
 	var turn = plane["turn"]
-	player.rotate_object_local(Vector3.RIGHT, pitch_input * turn * delta)
-	player.rotate_object_local(Vector3.UP, -yaw_input * turn * 0.75 * delta)
-	player.rotate_object_local(Vector3.FORWARD, -roll_input * turn * 1.18 * delta)
+	player.rotate_object_local(Vector3.RIGHT, pitch_rate * turn * delta)
+	player.rotate_object_local(Vector3.UP, -turn_rate * turn * 0.85 * delta)
+
+	# Coordinated banking + auto-level: bank into the turn, return to level when
+	# steering straight. This is the key to "easy" arcade flight - the plane never
+	# stays disorientingly tilted on its own.
+	if abs(roll_axis) > 0.01:
+		player.rotate_object_local(Vector3.FORWARD, roll_rate * turn * 1.2 * delta)
+	else:
+		var right = player.global_transform.basis.x
+		var desired_bank = clamp(-turn_rate * BANK_AMOUNT, -0.85, 0.85)
+		var bank_error = right.y - desired_bank
+		player.rotate_object_local(Vector3.FORWARD, bank_error * AUTO_LEVEL_STRENGTH * delta)
 
 	var boosting = Input.is_key_pressed(KEY_SPACE) and boost_heat < 96.0
 	var target_speed = lerp(plane["speed"] * 0.42, plane["speed"], throttle)
@@ -499,10 +709,15 @@ func _update_player(delta):
 func _update_camera(delta):
 	var forward = -player.global_transform.basis.z
 	var up = player.global_transform.basis.y
+	# Blend toward world-up so the view stays readable through banked turns.
+	var cam_up = up.lerp(Vector3.UP, 0.55)
+	if cam_up.length() < 0.1:
+		cam_up = up
+	cam_up = cam_up.normalized()
 	var speed_factor = clamp(velocity.length() / plane_defs[plane_index]["boost"], 0.0, 1.0)
-	var cam_target = player.global_position - forward * lerp(16.0, 24.0, speed_factor) + up * 6.2
+	var cam_target = player.global_position - forward * lerp(16.0, 24.0, speed_factor) + cam_up * 6.2
 	camera.global_position = camera.global_position.lerp(cam_target, min(1.0, delta * 6.0))
-	camera.look_at(player.global_position + forward * 42.0, up)
+	camera.look_at(player.global_position + forward * 42.0, cam_up)
 	camera.fov = lerp(camera.fov, lerp(72.0, 88.0, speed_factor), min(1.0, delta * 3.0))
 
 
@@ -1143,7 +1358,7 @@ func _hangar_text():
 		var p = plane_defs[i]
 		var marker = "> " if i == plane_index else "  "
 		text += "%s%d  %s  [%s]\n" % [marker, i + 1, p["name"], p["tag"]]
-	text += "\nEnter or left click: launch\nMouse: steer nose   A/D: roll   Q/E: yaw\nW/S: throttle   R/F: vertical lift/drop\nSpace: boost   LMB: cannons   RMB: rocket\nArrow keys also steer. Esc releases mouse. P pauses."
+	text += "\nEnter or left click: launch\nMouse: steer (auto-levels)   A/D: turn   Up/Down: pitch\nW/S: throttle   R/F: vertical   Q/E: barrel roll\nSpace: boost   LMB: cannons   RMB: rocket\nArrow keys also steer. Esc releases mouse. P pauses."
 	return text
 
 

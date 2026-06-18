@@ -12,14 +12,16 @@ Open `project.godot` in Godot, or run:
 
 ## Controls
 
+The plane flies itself level - just point where you want to go.
+
 - `1`-`4`: choose plane in the hangar
 - `Enter` or left click: launch
-- Mouse: steer the nose
+- Mouse: steer (the plane banks into turns and auto-levels when you let go)
+- `A`/`D` or `Left`/`Right`: turn left/right
+- `Up`/`Down`: pitch nose up/down
+- `Q`/`E`: barrel roll (optional, advanced)
 - `W`/`S`: throttle up/down
-- `A`/`D`: roll
-- `Q`/`E`: yaw
 - `R`/`F`: vertical lift/drop
-- Arrow keys: keyboard steering fallback
 - `Space`: boost
 - Left mouse: cannons
 - Right mouse: homing rocket
